@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.env
+database/*.db
+projects/*/clips/
+projects/*/frames/
+projects/*/keyframes/
+projects/*/outputs/
+projects/*/logs/
+projects/*/subtitles/
+projects/*/scripts/
+projects/*/storyboards/
+projects/*/prompts/
+projects/*/style_bible.json
+projects/*/plan.json
+projects/*/manifest.json

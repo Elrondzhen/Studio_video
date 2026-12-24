@@ -1,0 +1,29 @@
+# Qwen (阿里云百炼 DashScope) —— 负责所有 LLM 任务
+base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+native_base_url: https://dashscope.aliyuncs.com/api/v1   # 文生图等原生异步接口
+api_key_env: DASHSCOPE_API_KEY
+
+models:
+  # -latest 滚动别名自动指向最新快照; 也可固定为 qwen3-max / qwen3-vl-plus 等
+  text: qwen-max-latest      # 剧本/分镜/提示词等文本任务(最新旗舰)
+  vision: qwen-vl-max-latest # 参考图理解 / 视频抽帧 QC(最新视觉旗舰)
+  image: wan2.2-t2i-flash    # 关键帧文生图
+
+# 各 agent 的采样温度
+temperature:
+  story_planner: 0.8
+  script_writer: 0.9
+  storyboard_agent: 0.7
+  prompt_engineer: 0.6
+  continuity_agent: 0.3
+  localization_agent: 0.3
+  qc_agent: 0.2
+  marketing_agent: 0.8
+  default: 0.7
+
+image_params:
+  size: "1664*928"         # 16:9 关键帧
+  n: 1
+  negative_prompt: "低质量, 模糊, 变形, 多余手指, 水印, 文字"
+  poll_interval: 3
+  poll_timeout: 300

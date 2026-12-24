@@ -1,0 +1,71 @@
+# 全局设置
+app:
+  name: ai-horror-studio
+  projects_dir: projects
+  database: database/tasks.db
+  log_level: INFO
+
+# 运行模式: real | mock  (mock 不调用任何付费 API，用于联调)
+mode: real
+
+runtime:
+  max_workers: 3          # 镜头级视频生成并发数
+  max_retries: 3          # API 调用重试次数
+  retry_backoff: 2.0      # 指数退避基数(秒)
+  request_timeout: 120    # 单次 HTTP 请求超时(秒)
+  qc_max_regenerations: 1 # 视频 QC 不通过时最多重新生成次数
+  keyframe_qc: true       # 关键帧 vs 参考图一致性自测(生成视频前拦截)
+  keyframe_max_regenerations: 2  # 关键帧不合格最多重绘次数
+  consistency_check: true # 跨镜头人物一致性自测(实际画面对比)
+  consistency_max_regenerations: 1  # 一致性不合格镜头最多重生成轮数
+  budget_rmb: 500.0       # 单项目预算上限(元)，超出则暂停生成 (4K 单条约 ¥26-37)
+
+video:
+  ratio: "3:4"
+  resolution: 4k
+  fps: 24
+  shot_duration: 5        # 单镜头默认时长(秒), seedance 支持 5/10
+  continuity_mode: parallel   # parallel=独立关键帧并行生成; chain=上一镜尾帧接下一镜首帧(串行)
+  watermark: false
+  camera_fixed: false
+
+audio:
+  bgm_file: null          # 可选背景音乐文件路径(相对项目目录或绝对路径)
+  bgm_volume: 0.25
+
+subtitle:
+  enabled: true
+  languages: [zh]         # 需要生成的字幕语言, 如 [zh, en]
+  burn_in: true           # 是否烧录进成片
+  font_size: 22
+
+ffmpeg:
+  bin: ffmpeg             # 不在 PATH 时填绝对路径
+  ffprobe_bin: ffprobe
+
+# 成本估算价格表，请按官网最新价格校准
+pricing:
+  usd_to_rmb: 7.1         # 美元计价模型的换算汇率
+  text_models:            # 元 / 千 token (估算值, 按百炼控制台校准)
+    qwen-max-latest:    {input: 0.006, output: 0.024}
+    qwen3-max:          {input: 0.006, output: 0.024}
+    qwen-vl-max-latest: {input: 0.0016, output: 0.004}
+    qwen3-vl-plus:      {input: 0.0015, output: 0.0045}
+    qwen-plus:          {input: 0.0008, output: 0.002}
+    qwen-max:           {input: 0.0024, output: 0.0096}
+    qwen-vl-max:        {input: 0.0016, output: 0.004}
+    qwen-turbo:         {input: 0.0003, output: 0.0006}
+  image_models:           # 元 / 张
+    wan2.2-t2i-flash: 0.14
+    wanx2.1-t2i-turbo: 0.14
+  video_models:
+    # Seedance 2.6 (美元 / 1M token, token = w*h*fps*duration/1024)
+    doubao-seedance-2-6:
+      per_million_tokens_usd: 5.0882             # 4K 生成 (原标价 $7.28)
+      input_video_per_million_tokens_usd: 3.1312 # 4K 带输入视频 (原标价 $4.48)
+    default:
+      per_million_tokens_usd: 5.0882
+    # Seedance 1.0 系列 (元 / 1M token)
+    doubao-seedance-1-0-pro-250528: 15.0
+    doubao-seedance-1-0-lite-t2v-250428: 10.0
+    doubao-seedance-1-0-lite-i2v-250428: 10.0

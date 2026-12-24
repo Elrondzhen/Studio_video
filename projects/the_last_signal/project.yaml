@@ -1,0 +1,16 @@
+name: the_last_signal
+idea: 深夜电台女主播收到一段来自未来的求救信号，信号源竟指向电台大楼深处一间十年前就断电的废弃发射室。
+script_file: input/story.txt
+reference_images:
+  - input/ref_*.png
+episodes: 2
+language: zh
+platforms:
+  - douyin
+  - bilibili
+  - youtube
+video:
+  ratio: "3:4"
+  resolution: 4k
+  shot_duration: 5
+  continuity_mode: parallel

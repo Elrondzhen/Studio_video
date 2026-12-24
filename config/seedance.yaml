@@ -1,0 +1,27 @@
+# Seedance (火山方舟 Ark) —— 只负责视频生成
+base_url: https://ark.cn-beijing.volces.com/api/v3
+api_key_env: ARK_API_KEY
+
+models:
+  # TODO: 替换为方舟控制台的确切模型版本 ID(或接入点 ep-xxx)
+  pro: doubao-seedance-2-6
+  v1_pro: doubao-seedance-1-0-pro-250528
+  lite_t2v: doubao-seedance-1-0-lite-t2v-250428
+  lite_i2v: doubao-seedance-1-0-lite-i2v-250428
+
+default_model: doubao-seedance-2-6
+use_lite: false            # true 时按有无首帧自动选 lite_t2v / lite_i2v (1.0 系列)
+
+task:
+  poll_interval: 10        # 轮询间隔(秒)
+  poll_timeout: 1800       # 单任务最长等待(秒), 4K 生成更耗时
+  submit_retries: 3
+
+# 生成参数默认值(可被分镜/提示词覆盖)，以 --flag 形式追加到 prompt
+params:
+  resolution: 4k           # 480p / 720p / 1080p / 4k
+  duration: 5              # 5 / 10 秒
+  ratio: "3:4"             # 16:9 / 9:16 / 1:1 / 3:4 / 4:3 / 21:9 / adaptive(图生视频)
+  camerafixed: false
+  watermark: false
+  seed: -1                 # -1 随机
