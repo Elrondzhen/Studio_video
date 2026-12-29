@@ -45,7 +45,7 @@
 
 ```bash
 git clone https://github.com/Elrondzhen/Studio_video.git
-cd studio
+cd Studio_video
 pip install -r requirements.txt
 ffmpeg -version   # 验证 ffmpeg 可用
 ```
