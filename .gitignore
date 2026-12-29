@@ -14,3 +14,5 @@ projects/*/prompts/
 projects/*/style_bible.json
 projects/*/plan.json
 projects/*/manifest.json
+projects/*/.run_hash
+tests/_tmp_brief/

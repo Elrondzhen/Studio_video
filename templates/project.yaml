@@ -1,0 +1,62 @@
+# ====================================================================
+# 单文件项目 brief —— 复用工作流，每次只需改这一个文件
+#
+# 用法:
+#   1. 复制本文件到任意位置并改名(如 my_story.yaml)
+#   2. 编辑下方内容: 故事、参考图、集数、规格
+#   3. 运行:
+#      python main.py run my_story.yaml --mock   # 离线联调(不花钱)
+#      python main.py run my_story.yaml          # 真实生成
+#      python main.py run templates\new.yaml     # 基于模板新建项目
+# 规则:
+#   - 修改本文件后重跑 = 自动清空旧缓存，全部重新生成
+#   - 未修改重跑 = 断点续跑(失败/中断处继续，不重复计费)
+#   - 相对路径(脚本/参考图/BGM)基于本文件所在目录解析
+#   - 下方 subtitle/audio/runtime 为可选覆盖项，不写则用 config/settings.yaml
+# ====================================================================
+
+name: my_story              # 项目名 -> 产物目录 projects/my_story/
+
+# ---------- 故事 (三选一，优先级: script > script_file > idea) ----------
+script: |                   # ① 内联故事脚本(推荐: 单文件搞定一切)
+  世界观: 近未来北方小城，深夜电台节目只剩一名主播坚持直播。
+  角色: 林晚，30岁，黑色齐肩发，米色毛衣，眼神疲惫但执着。
+  主线: 直播中收到来自未来的求救信号，信号源指向十年前断电的废弃发射室。
+  视觉风格: 电影感写实恐怖，冷蓝主色，低照度硬光，胶片颗粒感。
+# script_file: story.txt    # ② 或指向脚本文件(相对本文件目录/绝对路径)
+# idea: "一句话创意"         # ③ 或只给创意，让模型自行扩写
+
+# ---------- 参考图 (可选，强烈建议: 人物一致性的基准) ----------
+reference_images:           # 相对本文件目录/绝对路径，支持通配符，可多张
+  - refs/*.png
+
+# ---------- 批量与发布 ----------
+episodes: 2                 # 批量集数
+language: zh                # 源语言
+platforms: [douyin, bilibili, youtube]   # 营销物料目标平台
+
+# ---------- 视频规格 ----------
+video:
+  ratio: "3:4"              # 16:9 / 9:16 / 1:1 / 3:4 / 4:3 / 21:9
+  resolution: 4k            # 480p / 720p / 1080p / 2k / 4k
+  shot_duration: 5          # 单镜头时长: 5 或 10 秒
+  continuity_mode: parallel # parallel=关键帧独立+并发(快) / chain=尾帧接首帧(衔接强,串行)
+
+# ---------- 可选覆盖项(不写则用全局 config/settings.yaml) ----------
+subtitle:
+  languages: [zh]           # 字幕语言，如 [zh, en] 会自动翻译
+  burn_in: true             # 烧录进成片
+  font_size: 22
+
+audio:
+  bgm_file: null            # BGM 文件路径(相对本文件目录)，null=无
+  bgm_volume: 0.25
+
+runtime:
+  budget_rmb: 500           # 本项目预算上限(元)，4K 单条约 ¥26
+  max_workers: 3            # 镜头并发数
+  keyframe_qc: true         # 自测1: 关键帧 vs 参考图
+  keyframe_max_regenerations: 2
+  qc_max_regenerations: 1   # 自测2: 视频质量重生成上限
+  consistency_check: true   # 自测3: 跨镜头人物一致性
+  consistency_max_regenerations: 1

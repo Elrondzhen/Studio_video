@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -17,7 +20,7 @@ from agents import (ContinuityAgent, LocalizationAgent, MarketingAgent,
 from media import ImageGenerator, SubtitleProcessor, VideoAnalyzer
 from providers import (MockQwenClient, MockSeedanceClient, QwenClient,
                        SeedanceClient)
-from utils import ROOT, get_logger, probe_duration, read_json
+from utils import ROOT, deep_merge, get_logger, probe_duration, read_json
 
 from .asset_manager import AssetManager
 from .cost_tracker import BudgetExceeded, CostTracker
@@ -72,6 +75,7 @@ def write_report(assets: AssetManager, tasks: TaskManager, costs: CostTracker,
 class Workflow:
     def __init__(self, configs: dict, mock: bool = False):
         self.settings = configs["settings"]
+        self._base_settings = copy.deepcopy(self.settings)  # 项目级覆盖前的全局基线
         self.mock = mock or self.settings.get("mode") == "mock"
         db = Path(self.settings["app"]["database"])
         if not db.is_absolute():
@@ -241,6 +245,17 @@ class Workflow:
                 {"ratio": vcfg.get("ratio", "16:9"),
                  "resolution": vcfg.get("resolution", "1080p")},
                 pcfg.get("language", "zh"))
+            # 时长以规范化后的分镜为准(保证视频/字幕时间轴一致，防御模型非法值)
+            shot_dur = {sh["shot_id"]: sh.get("duration", 5)
+                        for sh in cont["revised_shots"]}
+            for rec in prompts.get("prompts", []):
+                params = rec.setdefault("params", {})
+                d = shot_dur.get(rec.get("shot_id"), params.get("duration", 5))
+                try:
+                    d = int(d)
+                except (TypeError, ValueError):
+                    d = 5
+                params["duration"] = 5 if d <= 7 else 10
             assets.save_json(f"prompts/{stem}_prompts.json", prompts)
             return prompts
         return self._run_task(project, "prompts", fn, episode=idx)
@@ -520,8 +535,8 @@ class Workflow:
         stem = assets.ep_stem(idx)
 
         def fn():
-            cont = assets.load_json(f"storyboards/{stem}_continuity.json")
-            prompts = assets.load_json(f"prompts/{stem}_prompts.json")["prompts"]
+            cont = self._load_artifact(assets, f"storyboards/{stem}_continuity.json")
+            prompts = self._load_artifact(assets, f"prompts/{stem}_prompts.json")["prompts"]
             entries = self.subtitles.build_entries(cont["revised_shots"], prompts)
             src_lang = pcfg.get("language", "zh")
             langs = self.settings.get("subtitle", {}).get("languages", [src_lang])
@@ -542,7 +557,7 @@ class Workflow:
 
         def fn():
             shot_results = []
-            cont = assets.load_json(f"storyboards/{stem}_continuity.json")
+            cont = self._load_artifact(assets, f"storyboards/{stem}_continuity.json")
             for sh in cont["revised_shots"]:
                 r = self.tasks.result_of(
                     TaskManager.make_key(project, "shot_video", idx, sh["shot_id"]))
@@ -598,8 +613,27 @@ class Workflow:
                     workers: int | None = None) -> dict:
         assets = AssetManager(name, self.settings)
         pcfg = assets.load_config()
+
+        # 项目级配置覆盖(video/subtitle/audio/runtime): 原地更新同一 dict 对象，
+        # 所有持有该引用的组件(editor/analyzer/subtitles/costs)即时生效
+        self.settings.clear()
+        self.settings.update(copy.deepcopy(self._base_settings))
+        for group in ("video", "subtitle", "audio", "runtime"):
+            if isinstance(pcfg.get(group), dict):
+                deep_merge(self.settings.setdefault(group, {}), pcfg[group])
+
+        # 配置变更检测: project.yaml(单文件 brief)被修改 -> 清空旧缓存全部重新生成;
+        # 未修改 -> 正常断点续跑
+        cfg_hash = hashlib.sha256(
+            json.dumps(pcfg, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        hash_file = assets.path(".run_hash")
+        if hash_file.exists() and hash_file.read_text(encoding="utf-8").strip() != cfg_hash:
+            log.warning("项目配置已变更: 清空旧任务与成本记录，全部重新生成")
+            self.tasks.delete_project(name)
+        hash_file.write_text(cfg_hash, encoding="utf-8")
+
         vcfg = dict(self.settings.get("video", {}), **(pcfg.get("video") or {}))
-        workers = workers or int(self.settings.get("runtime", {}).get("max_workers", 3))
+        workers = max(1, workers or int(self.settings.get("runtime", {}).get("max_workers", 3)))
         only = set(only) if only else None
         self.costs.set_project(name)
         self.tasks.reset_failed(name)

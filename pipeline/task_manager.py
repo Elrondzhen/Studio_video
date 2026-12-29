@@ -131,6 +131,13 @@ class TaskManager:
                 (json.dumps(payload, ensure_ascii=False), time.time(), key))
             self._conn.commit()
 
+    def delete_project(self, project: str) -> None:
+        """清空项目全部任务与成本记录(项目配置变更时重新生成用)"""
+        with self._lock:
+            for table in ("tasks", "usage"):
+                self._conn.execute(f"DELETE FROM {table} WHERE project=?", (project,))
+            self._conn.commit()
+
     def reset_failed(self, project: str) -> int:
         with self._lock:
             cur = self._conn.execute(

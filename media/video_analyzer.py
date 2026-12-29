@@ -14,8 +14,9 @@ class VideoAnalyzer:
 
     def _grab(self, video: Path, ts: float, out: Path) -> Path:
         ensure_dir(out.parent)
+        # retries: 刚生成的片段可能被杀软/索引短暂锁定，读取侧瞬时失败重试
         run_ffmpeg(["-ss", f"{max(ts, 0):.3f}", "-i", str(video),
-                    "-frames:v", "1", str(out)], self.settings)
+                    "-frames:v", "1", str(out)], self.settings, retries=2)
         return out
 
     def extract_qc_frames(self, video: str | Path, out_dir: str | Path,

@@ -55,6 +55,10 @@ class AssetManager:
         return refs
 
     def script_text(self, pcfg: dict) -> str:
+        # 优先内联脚本(单文件 brief)，其次脚本文件，最后 idea
+        inline = (pcfg.get("script") or "").strip()
+        if inline:
+            return inline
         sf = pcfg.get("script_file")
         if sf:
             p = Path(sf)

@@ -1,8 +1,13 @@
 """ai-horror-studio CLI —— 批量 AI 视频生成工作流
 
 用法:
+  # 单文件复用(推荐): 复制 templates/project.yaml 改名编辑，直接运行
+  python main.py run my_story.yaml [--mock]
+
+  # 传统方式
   python main.py init <项目名> --idea "创意" [--script 脚本.txt] [--images a.png b.png]
                     [--episodes 3] [--ratio 16:9] [--resolution 1080p]
+  python main.py init --brief my_story.yaml      # 只建项目不运行
   python main.py run <项目名> [--mock] [--only shots,edit] [--episodes 1,2] [--workers 3]
   python main.py batch <项目1> <项目2> ... | --all [--mock]
   python main.py status <项目名>
@@ -19,7 +24,30 @@ from pipeline.asset_manager import AssetManager
 from pipeline.cost_tracker import BudgetExceeded, CostTracker
 from pipeline.task_manager import TaskManager
 from pipeline.workflow import STAGES, Workflow, write_report
-from utils import ROOT, load_configs, setup_logging
+from utils import ROOT, load_configs, load_yaml, setup_logging
+
+
+def _load_brief(path: Path, cfgs) -> tuple[str, AssetManager]:
+    """单文件 brief -> 项目。相对路径(script_file/reference_images/bgm)基于 brief 所在目录解析"""
+    brief = load_yaml(path)
+    if not isinstance(brief, dict):
+        raise SystemExit(f"brief 文件不是合法 YAML 映射: {path}")
+    name = str(brief.get("name") or path.stem)
+    base = path.resolve().parent
+
+    def _abs(v):
+        return v if Path(v).is_absolute() else str(base / v)
+
+    if brief.get("script_file"):
+        brief["script_file"] = _abs(brief["script_file"])
+    if brief.get("reference_images"):
+        brief["reference_images"] = [_abs(r) for r in brief["reference_images"]]
+    if isinstance(brief.get("audio"), dict) and brief["audio"].get("bgm_file"):
+        brief["audio"]["bgm_file"] = _abs(brief["audio"]["bgm_file"])
+    brief["name"] = name
+    assets = AssetManager(name, cfgs["settings"])
+    assets.save_config(brief)
+    return name, assets
 
 
 def _db_and_costs(cfgs):
@@ -31,7 +59,18 @@ def _db_and_costs(cfgs):
 
 
 def cmd_init(args, cfgs):
+    if args.brief:
+        name, assets = _load_brief(Path(args.brief), cfgs)
+        print(f"从 brief 创建项目: {name} ({assets.dir})")
+        print(f"运行: python main.py run {name} --mock")
+        return 0
+    if not args.name:
+        raise SystemExit("需要项目名，或用 --brief 指定单文件配置")
     assets = AssetManager(args.name, cfgs["settings"])
+    if assets.config_path().exists() and not args.force:
+        raise SystemExit(
+            f"项目 {args.name} 已存在 ({assets.config_path()})。\n"
+            "直接编辑 project.yaml 修改配置，或加 --force 覆盖(已有产物与任务记录保留)。")
     copied = assets.copy_inputs(args.script, args.images or [])
     settings_video = cfgs["settings"].get("video", {})
     pcfg = {
@@ -55,6 +94,7 @@ def cmd_init(args, cfgs):
     print(f"  参考图: {len(copied['reference_images'])} 张 (可继续放入 input/ 目录)")
     print(f"下一步: python main.py run {args.name} --mock   # 离线联调")
     print(f"        python main.py run {args.name}          # 真实生成(需 API key)")
+    return 0
 
 
 def _parse_only(only: str | None):
@@ -74,9 +114,16 @@ def _parse_episodes(episodes: str | None):
 
 
 def cmd_run(args, cfgs):
+    # 支持两种目标: 项目名 或 单文件 brief YAML(自动建项目后运行)
+    target = Path(args.name)
+    if target.suffix.lower() in (".yaml", ".yml") and target.exists():
+        name, assets = _load_brief(target, cfgs)
+        print(f"brief -> 项目 {name} ({assets.dir})")
+    else:
+        name = args.name
     wf = Workflow(cfgs, mock=args.mock)
     try:
-        report = wf.run_project(args.name, only=_parse_only(args.only),
+        report = wf.run_project(name, only=_parse_only(args.only),
                                 episodes_filter=_parse_episodes(args.episodes),
                                 workers=args.workers)
     except BudgetExceeded as e:
@@ -84,7 +131,7 @@ def cmd_run(args, cfgs):
         return 2
     cost = report.get("cost")
     if cost:
-        print(f"\n完成: {args.name} | 成本 ¥{cost['total_rmb']:.2f} | "
+        print(f"\n完成: {name} | 成本 ¥{cost['total_rmb']:.2f} | "
               f"视频 {cost['video_seconds']}s | 调用 {cost['calls']} 次")
     for o in report.get("outputs", []):
         print(f"  成片 EP{o['episode']}: {o['final']} ({o['duration']}s)")
@@ -97,7 +144,8 @@ def cmd_batch(args, cfgs):
         if not projects_dir.is_absolute():
             projects_dir = ROOT / projects_dir
         names = sorted(p.name for p in projects_dir.iterdir()
-                       if (p / "project.yaml").exists())
+                       if (p / "project.yaml").exists()
+                       and not p.name.startswith(("_", ".")))
     else:
         names = args.projects
     if not names:
@@ -153,9 +201,9 @@ def cmd_list(args, cfgs):
     if not projects_dir.exists():
         print("(无项目)")
         return 0
+    tasks, _ = _db_and_costs(cfgs)
     for p in sorted(projects_dir.iterdir()):
-        if (p / "project.yaml").exists():
-            tasks, _ = _db_and_costs(cfgs)
+        if (p / "project.yaml").exists() and not p.name.startswith(("_", ".")):
             cost = tasks.total_cost(p.name)
             print(f"{p.name:<24} 已花费 ¥{cost:.2f}")
     return 0
@@ -167,7 +215,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("init", help="创建项目")
-    p.add_argument("name")
+    p.add_argument("name", nargs="?", help="项目名(--brief 时可省略)")
+    p.add_argument("--brief", help="从单文件 brief YAML 创建项目(模板: templates/project.yaml)")
     p.add_argument("--idea", help="创意/故事梗概文本")
     p.add_argument("--script", help="故事脚本文件路径(拷入项目 input/)")
     p.add_argument("--images", nargs="*", help="参考图片路径(可多张)")
@@ -178,10 +227,11 @@ def build_parser():
     p.add_argument("--resolution", choices=["480p", "720p", "1080p", "2k", "4k"])
     p.add_argument("--shot-duration", type=int, choices=[5, 10])
     p.add_argument("--continuity", choices=["parallel", "chain"])
+    p.add_argument("--force", action="store_true", help="覆盖已存在项目的配置")
     p.set_defaults(fn=cmd_init)
 
     p = sub.add_parser("run", help="运行项目工作流(自动断点续跑)")
-    p.add_argument("name")
+    p.add_argument("name", help="项目名 或 单文件 brief YAML 路径(自动建项目)")
     p.add_argument("--mock", action="store_true", help="离线联调，不调用付费 API")
     p.add_argument("--only", help=f"只运行指定阶段(逗号分隔): {','.join(STAGES)}")
     p.add_argument("--episodes", help="只运行指定集(逗号分隔, 如 1,3)")

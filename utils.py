@@ -6,6 +6,7 @@ import json
 import logging
 import mimetypes
 import subprocess
+import time
 from pathlib import Path
 
 import yaml
@@ -71,6 +72,16 @@ def read_text(path: str | Path) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
+def deep_merge(base: dict, override: dict) -> dict:
+    """递归合并 override 到 base(原地修改 base)，用于项目级配置覆盖全局配置"""
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
 def image_to_data_url(path: str | Path) -> str:
     """本地图片 -> base64 data URL (qwen-vl 与 seedance 均支持)"""
     p = Path(path)
@@ -79,23 +90,41 @@ def image_to_data_url(path: str | Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def run_ffmpeg(args: list[str], cfg: dict, cwd: str | Path | None = None) -> None:
-    """执行 ffmpeg，失败抛异常并带上 stderr 尾部"""
+def run_ffmpeg(args: list[str], cfg: dict, cwd: str | Path | None = None,
+               retries: int = 0) -> None:
+    """执行 ffmpeg，失败抛异常并带上 stderr 尾部。
+    retries>0 时对瞬时失败(如 Windows 杀软短暂锁定新文件)重试；-y 覆盖写保证幂等。"""
     cmd = [cfg["ffmpeg"]["bin"], "-y", "-hide_banner", "-loglevel", "error", *args]
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg 失败: {' '.join(cmd)}\n{proc.stderr[-1500:]}")
+    last_err = ""
+    for attempt in range(retries + 1):
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode == 0:
+            return
+        last_err = proc.stderr[-1500:]
+        if attempt < retries:
+            time.sleep(0.4 * (attempt + 1))
+    raise RuntimeError(f"ffmpeg 失败: {' '.join(cmd)}\n{last_err}")
 
 
-def probe_duration(path: str | Path, cfg: dict) -> float:
+def probe_duration(path: str | Path, cfg: dict, retries: int = 3) -> float:
+    """读取时长; 对刚写盘文件的瞬时读取失败自动重试"""
     cmd = [cfg["ffmpeg"]["ffprobe_bin"], "-v", "error",
            "-show_entries", "format=duration", "-of", "json", str(path)]
-    proc = subprocess.run(cmd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffprobe 失败: {path}\n{proc.stderr[-500:]}")
-    return float(json.loads(proc.stdout)["format"]["duration"])
+    last_err = ""
+    for attempt in range(retries):
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode == 0:
+            try:
+                return float(json.loads(proc.stdout)["format"]["duration"])
+            except (KeyError, ValueError, json.JSONDecodeError) as e:
+                last_err = f"输出解析失败: {e}"
+        else:
+            last_err = f"rc={proc.returncode} {proc.stderr[-500:]}"
+        if attempt < retries - 1:
+            time.sleep(0.4 * (attempt + 1))
+    raise RuntimeError(f"ffprobe 失败: {path}\n{last_err}")
 
 
 def extract_json(text: str):

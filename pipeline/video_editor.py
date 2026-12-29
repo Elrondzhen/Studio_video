@@ -51,13 +51,13 @@ class VideoEditor:
         if self._has_audio(src):
             run_ffmpeg(["-i", str(src), "-vf", vf,
                         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                        "-c:a", "aac", "-ar", "44100", "-ac", "2", str(dst)], self.settings)
+                        "-c:a", "aac", "-ar", "44100", "-ac", "2", str(dst)], self.settings, retries=2)
         else:
             run_ffmpeg(["-i", str(src), "-f", "lavfi", "-i",
                         "anullsrc=r=44100:cl=stereo", "-vf", vf,
                         "-map", "0:v", "-map", "1:a", "-shortest",
                         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                        "-c:a", "aac", str(dst)], self.settings)
+                        "-c:a", "aac", str(dst)], self.settings, retries=2)
         return dst
 
     def concat(self, clips: list[Path], out_path: Path) -> Path:
@@ -74,7 +74,7 @@ class VideoEditor:
             "\n".join(f"file '{n}'" for n in names), encoding="utf-8")
         ensure_dir(out_path.parent)
         run_ffmpeg(["-f", "concat", "-safe", "0", "-i", "list.txt",
-                    "-c", "copy", str(out_path)], self.settings, cwd=work)
+                    "-c", "copy", str(out_path)], self.settings, cwd=work, retries=2)
         shutil.rmtree(work, ignore_errors=True)
         return out_path
 
@@ -86,7 +86,7 @@ class VideoEditor:
         run_ffmpeg(["-i", str(video), "-vf",
                     f"subtitles={srt.name}:force_style='{style}'",
                     "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                    "-c:a", "copy", str(out_path)], self.settings, cwd=srt.parent)
+                    "-c:a", "copy", str(out_path)], self.settings, cwd=srt.parent, retries=2)
         return out_path
 
     def mix_bgm(self, video: Path, bgm: Path, out_path: Path, volume: float = 0.25) -> Path:
@@ -95,7 +95,7 @@ class VideoEditor:
                     "-filter_complex",
                     f"[1:a]volume={volume}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0[a]",
                     "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
-                    "-shortest", str(out_path)], self.settings)
+                    "-shortest", str(out_path)], self.settings, retries=2)
         return out_path
 
     def assemble(self, clip_paths: list[Path], out_path: Path, *,

@@ -14,12 +14,21 @@ class BudgetExceeded(RuntimeError):
 
 class CostTracker:
     def __init__(self, settings: dict, task_manager):
-        self.pricing = settings.get("pricing", {})
-        self.budget = float(settings.get("runtime", {}).get("budget_rmb", 0)) or None
+        # 持有 settings 引用(而非快照)，项目级 runtime/pricing 覆盖即时生效
+        self.settings = settings
         self.tasks = task_manager
         self.current_project = None
         self._lock = threading.Lock()
         self._reserved: dict[str, float] = {}  # 已提交未结算的预占成本(并发安全)
+
+    @property
+    def pricing(self) -> dict:
+        return self.settings.get("pricing", {})
+
+    @property
+    def budget(self) -> float | None:
+        v = float(self.settings.get("runtime", {}).get("budget_rmb", 0) or 0)
+        return v or None
 
     def set_project(self, project: str) -> None:
         self.current_project = project
