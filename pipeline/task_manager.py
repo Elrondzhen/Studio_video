@@ -187,5 +187,22 @@ class TaskManager:
                 (project,)).fetchone()
         return float(row["c"])
 
+    def route_decisions_of(self, project: str) -> dict:
+        """汇总本项目各镜头已落库的动态路由决策(断点续跑/批量也能完整还原)"""
+        out: dict[str, dict] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, payload FROM tasks WHERE project=? AND stage='shot_video'",
+                (project,)).fetchall()
+        for r in rows:
+            payload = json.loads(r["payload"] or "{}")
+            latest = None
+            for dec in (payload.get("decisions") or {}).values():
+                if dec:
+                    latest = dec  # 按 attempt 升序，取最近一次决策
+            if latest:
+                out[r["key"]] = latest
+        return out
+
     def close(self) -> None:
         self._conn.close()

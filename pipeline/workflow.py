@@ -103,7 +103,6 @@ class Workflow:
         # 动态模型路由: 关/无 key 时完全沿用原固定 Seedance 链路
         self.router = PricingCatalog(self.settings)
         self.routing_active = False
-        self.route_log: dict[str, dict] = {}
         self._setup_video_client()
         self.agents = {
             "story": StoryPlanner(self.qwen),
@@ -434,8 +433,6 @@ class Workflow:
                         reference_images=refs)
                 finally:
                     self.costs.release(project, est)
-                if decision:
-                    self.route_log[key] = decision.to_dict()
                 frames = self.analyzer.extract_qc_frames(
                     clip, assets.path("frames"), f"{stem}{suffix}")
                 qc = self.agents["qc"].review(frames, prompt, bible,
@@ -569,7 +566,8 @@ class Workflow:
                         results[sid]["prompt"], issues_map[sid], bible)
                     key = TaskManager.make_key(project, "shot_video", idx, sid)
                     self.tasks.reopen(key, {"prompt": new_prompt,
-                                            "task_ids": {}, "attempt": 0})
+                                            "task_ids": {}, "attempt": 0,
+                                            "decisions": {}})
                     # 外观漂移可能源自关键帧本身: generate 策略的关键帧一并修订重绘
                     prec = pmap[sid]
                     if sh.get("first_frame_strategy") == "generate" and \
@@ -772,13 +770,15 @@ class Workflow:
 
         report = None
         if enabled("report"):
-            if self.routing_active and self.route_log:
+            # 从任务库还原本项目路由决策: 批量隔离 + 断点续跑也能完整统计
+            decisions = self.tasks.route_decisions_of(name) if self.routing_active else {}
+            if decisions:
                 by_model: dict[str, int] = {}
                 routed = baseline = 0.0
                 fixed_model = (self.seedance_cfg.get("default_model")
                                or self.seedance_cfg["models"]["pro"])
                 fixed_res = vcfg.get("gen_resolution") or vcfg.get("resolution", "1080p")
-                for d in self.route_log.values():
+                for d in decisions.values():
                     by_model[d["model"]] = by_model.get(d["model"], 0) + 1
                     routed += float(d["cost_rmb"])
                     baseline += self.costs.estimate_video_cost(
@@ -789,11 +789,11 @@ class Workflow:
                     "catalog_source": self.router.source,
                     "catalog_at": self.router.catalog.get("fetched_at", 0),
                     "usd_to_rmb": self.router.usd_to_rmb,
-                    "shots": len(self.route_log), "by_model": by_model,
+                    "shots": len(decisions), "by_model": by_model,
                     "routed_cost_rmb": round(routed, 2),
                     "fixed_baseline_rmb": round(baseline, 2),
                     "saved_rmb": round(max(0.0, baseline - routed), 2),
-                    "decisions": self.route_log,
+                    "decisions": decisions,
                 })
             report = self._stage_report(assets, name)
         log.info("=== 项目 %s 完成 ===", name)

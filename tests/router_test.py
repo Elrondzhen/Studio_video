@@ -22,21 +22,24 @@ import main as cli  # noqa: E402
 from pipeline.asset_manager import AssetManager  # noqa: E402
 from pipeline.model_router import PricingCatalog, RouteDecision  # noqa: E402
 from pipeline.task_manager import TaskManager  # noqa: E402
+from pipeline.workflow import Workflow  # noqa: E402
 from providers.router_client import ModelflareVideoClient  # noqa: E402
 from utils import ROOT, load_configs, setup_logging  # noqa: E402
 
 NAME = "_edge_router"
 NAME_FIXED = "_edge_router_fixed"
+NAME_B = "_edge_router_b"
+NAME_ESC = "_edge_router_esc"
 TMP = ROOT / "tests" / "_tmp_router"
 
 
 def _clean(cfgs):
     tasks = TaskManager(ROOT / cfgs["settings"]["app"]["database"])
-    for n in (NAME, NAME_FIXED):
+    for n in (NAME, NAME_FIXED, NAME_B, NAME_ESC):
         tasks.delete_project(n)
     tasks.close()
-    shutil.rmtree(ROOT / "projects" / NAME, ignore_errors=True)
-    shutil.rmtree(ROOT / "projects" / NAME_FIXED, ignore_errors=True)
+    for n in (NAME, NAME_FIXED, NAME_B, NAME_ESC):
+        shutil.rmtree(ROOT / "projects" / n, ignore_errors=True)
     shutil.rmtree(TMP, ignore_errors=True)
 
 
@@ -212,6 +215,54 @@ def main() -> int:
             requests.request = real_request
             os.environ.pop("MODELFLARE_API_KEY", None)
         print("[7] OK  Modelflare /v1/videos 提交/轮询/下载/计费结构正确")
+
+        # ---- 8. 批量隔离 + 断点续跑路由统计完整 ----
+        wf = Workflow(cfgs, mock=True)
+        p_b = TMP / "b.yaml"
+        _brief(p_b, NAME_B, True)
+        cli._load_brief(p_b, cfgs)    # 落盘 project.yaml
+        wf.run_project(NAME)          # 续跑已存在项目(不重新生成)
+        wf.run_project(NAME_B)        # 同一 Workflow 实例跑第二个项目
+        ra = AssetManager(NAME, cfgs["settings"]).load_json("outputs/route_decisions.json")
+        rb = AssetManager(NAME_B, cfgs["settings"]).load_json("outputs/route_decisions.json")
+        assert ra and ra["shots"] == 3, f"续跑路由统计应完整: {ra and ra['shots']}"
+        assert rb and rb["shots"] == 3, f"批量第二项目不应混入第一项目: {rb and rb['shots']}"
+        print("[8] OK  批量隔离 + 续跑路由统计完整 (各 3 镜头)")
+
+        # ---- 9. 一致性不合格 -> 定向重生成自动升档换更高档模型 ----
+        p_e = TMP / "esc.yaml"
+        _brief(p_e, NAME_ESC, True)
+        cli._load_brief(p_e, cfgs)    # 落盘 project.yaml
+        qc = wf.agents["qc"]
+        orig_cons = qc.review_consistency
+        hits = {"n": 0}
+
+        def flaky(shot_frames, reference_images, style_bible, characters, language="zh"):
+            hits["n"] += 1
+            res = orig_cons(shot_frames, reference_images, style_bible, characters, language)
+            if hits["n"] == 1:
+                for s in res["shots"]:
+                    if s["shot_id"] == 2:
+                        s["consistent"] = False
+                        s["issues"] = ["人物外观漂移"]
+                        s["fix_suggestion"] = "固定外观"
+                res["overall_pass"] = False
+            return res
+
+        qc.review_consistency = flaky
+        try:
+            wf.run_project(NAME_ESC)
+        finally:
+            qc.review_consistency = orig_cons
+        dec = wf.tasks.route_decisions_of(NAME_ESC)
+        key2 = TaskManager.make_key(NAME_ESC, "shot_video", 1, 2)
+        assert key2 in dec, "镜头2重生成决策缺失"
+        base_tier = wf.router.select(ratio="3:4", resolution="1080p", duration=5,
+                                     has_first_frame=True, escalation=0).tier
+        assert dec[key2]["tier"] > base_tier, \
+            f"一致性重生成应升档: {dec[key2]['tier']} <= 基线 {base_tier}"
+        print(f"[9] OK  一致性重生成自动升档 {base_tier} -> {dec[key2]['tier']} "
+              f"({dec[key2]['model']})")
     finally:
         tasks.close()
         _clean(cfgs)
