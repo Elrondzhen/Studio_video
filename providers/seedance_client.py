@@ -101,7 +101,8 @@ class SeedanceClient:
     def create_task(self, prompt: str, *, first_frame: str | Path | None = None,
                     last_frame: str | Path | None = None,
                     input_video: str | None = None,
-                    params: dict | None = None, model: str | None = None) -> str:
+                    params: dict | None = None, model: str | None = None,
+                    decision=None, reference_images=None) -> str:
         params = dict(self.cfg.get("params", {}), **(params or {}))
         model = model or self._pick_model(has_image=bool(first_frame or last_frame))
         text = f"{prompt.strip()} {self._flags(params)}".strip()
@@ -142,7 +143,8 @@ class SeedanceClient:
 
     def generate(self, prompt: str, out_path: str | Path, *,
                  first_frame=None, last_frame=None, input_video=None,
-                 params=None, model=None, task_id: str | None = None) -> dict:
+                 params=None, model=None, task_id: str | None = None,
+                 decision=None, reference_images=None) -> dict:
         """提交(或复用已有 task_id 断点续传) -> 等待 -> 下载。返回任务元信息。"""
         params = dict(self.cfg.get("params", {}), **(params or {}))
         model = model or self._pick_model(has_image=bool(first_frame or last_frame))
@@ -192,7 +194,8 @@ class MockSeedanceClient(SeedanceClient):
         raise RuntimeError("mock 模式不应发起真实请求")
 
     def create_task(self, prompt, *, first_frame=None, last_frame=None,
-                    input_video=None, params=None, model=None) -> str:
+                    input_video=None, params=None, model=None,
+                    decision=None, reference_images=None) -> str:
         return f"mock-{uuid.uuid4().hex[:12]}"
 
     def get_task(self, task_id):
@@ -200,7 +203,8 @@ class MockSeedanceClient(SeedanceClient):
                 "content": {"video_url": f"mock://{task_id}.mp4"}}
 
     def generate(self, prompt, out_path, *, first_frame=None, last_frame=None,
-                 input_video=None, params=None, model=None, task_id=None) -> dict:
+                 input_video=None, params=None, model=None, task_id=None,
+                 decision=None, reference_images=None) -> dict:
         params = dict(self.cfg.get("params", {}), **(params or {}))
         task_id = task_id or self.create_task(prompt)
         out_path = Path(out_path)

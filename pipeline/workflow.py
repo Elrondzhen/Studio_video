@@ -18,8 +18,10 @@ from agents import (ContinuityAgent, LocalizationAgent, MarketingAgent,
                     PromptEngineer, QCAgent, ScriptWriter, StoryboardAgent,
                     StoryPlanner)
 from media import ImageGenerator, SubtitleProcessor, VideoAnalyzer
-from providers import (MockQwenClient, MockSeedanceClient, QwenClient,
+from providers import (MockQwenClient, MockRouterVideoClient,
+                       MockSeedanceClient, ModelflareVideoClient, QwenClient,
                        SeedanceClient)
+from .model_router import PricingCatalog, RouteDecision
 from utils import ROOT, deep_merge, get_logger, probe_duration, read_json
 
 from .asset_manager import AssetManager
@@ -44,6 +46,9 @@ def write_report(assets: AssetManager, tasks: TaskManager, costs: CostTracker,
     report = {"project": project, "cost": cost, "tasks": summary,
               "failed": [{"key": f["key"], "error": f["error"]} for f in failed],
               "outputs": assets.manifest().get("outputs", [])}
+    route_file = assets.path("outputs/route_decisions.json")
+    if route_file.exists():
+        report["routing"] = read_json(route_file, {})
     assets.save_json("outputs/report.json", report)
     lines = [f"# 项目报告: {project}", "",
              f"- 总成本: ¥{cost['total_rmb']:.2f} (预算 ¥{cost['budget_rmb'] or '∞'})",
@@ -65,6 +70,15 @@ def write_report(assets: AssetManager, tasks: TaskManager, costs: CostTracker,
             lines.append(f"- {cf.stem.replace('_consistency', '')}: {status}")
     if failed:
         lines += ["", "## 失败任务"] + [f"- {f['key']}: {f['error']}" for f in failed]
+    routing = report.get("routing")
+    if routing and routing.get("enabled"):
+        lines += ["", "## 动态模型路由",
+                  f"- 价格来源: {routing.get('catalog_source')} "
+                  f"(模式 {routing.get('mode')}, 汇率 {routing.get('usd_to_rmb')})",
+                  f"- 路由镜头 {routing.get('shots')} 条, 模型分布: {routing.get('by_model')}",
+                  f"- 路由估算 ¥{routing.get('routed_cost_rmb', 0):.2f} / "
+                  f"固定链路基线 ¥{routing.get('fixed_baseline_rmb', 0):.2f} "
+                  f"(节省 ¥{routing.get('saved_rmb', 0):.2f})"]
     lines += ["", "## 成片"] + [
         f"- EP{o['episode']}: {o['final']} ({o['duration']}s)"
         for o in report["outputs"]]
@@ -75,6 +89,7 @@ def write_report(assets: AssetManager, tasks: TaskManager, costs: CostTracker,
 class Workflow:
     def __init__(self, configs: dict, mock: bool = False):
         self.settings = configs["settings"]
+        self.seedance_cfg = configs["seedance"]
         self._base_settings = copy.deepcopy(self.settings)  # 项目级覆盖前的全局基线
         self.mock = mock or self.settings.get("mode") == "mock"
         db = Path(self.settings["app"]["database"])
@@ -84,10 +99,12 @@ class Workflow:
         self.costs = CostTracker(self.settings, self.tasks)
 
         qwen_cls = MockQwenClient if self.mock else QwenClient
-        seed_cls = MockSeedanceClient if self.mock else SeedanceClient
         self.qwen = qwen_cls(configs["qwen"], self.settings, usage_cb=self.costs.record)
-        self.seedance = seed_cls(configs["seedance"], self.settings,
-                                 usage_cb=self.costs.record)
+        # 动态模型路由: 关/无 key 时完全沿用原固定 Seedance 链路
+        self.router = PricingCatalog(self.settings)
+        self.routing_active = False
+        self.route_log: dict[str, dict] = {}
+        self._setup_video_client()
         self.agents = {
             "story": StoryPlanner(self.qwen),
             "script": ScriptWriter(self.qwen),
@@ -104,6 +121,38 @@ class Workflow:
         self.editor = VideoEditor(self.settings)
         if self.mock:
             log.info("== MOCK 模式: 不调用付费 API，视频为 ffmpeg 占位片段 ==")
+
+    # ---------- 视频客户端选择 ----------
+    def _setup_video_client(self) -> None:
+        cfgs = self.seedance_cfg
+        mode = "router" if self.router.enabled else "fixed"
+        # 同一模式避免重复创建客户端(保留测试/外部对 client 的打桩与调用记录)
+        if getattr(self, "_client_mode", None) == mode and hasattr(self, "video_client"):
+            return
+        if self.router.enabled:
+            if self.mock:
+                self.video_client = MockRouterVideoClient(
+                    self.router, self.settings, usage_cb=self.costs.record)
+                self.routing_active = True
+                self.seedance = self.video_client
+                self._client_mode = "router"
+                return
+            try:
+                self.video_client = ModelflareVideoClient(
+                    self.router, self.settings, usage_cb=self.costs.record)
+                self.routing_active = True
+                self.seedance = self.video_client
+                self._client_mode = "router"
+                return
+            except RuntimeError as e:
+                if not self.router.cfg.get("fallback_to_fixed", True):
+                    raise
+                log.warning("动态路由不可用(%s)，回退固定 Seedance 链路", e)
+        seed_cls = MockSeedanceClient if self.mock else SeedanceClient
+        self.video_client = seed_cls(cfgs, self.settings, usage_cb=self.costs.record)
+        self.routing_active = False
+        self.seedance = self.video_client  # 兼容旧属性名
+        self._client_mode = "router" if self.routing_active else "fixed"
 
     # ---------- 任务包装 ----------
     def _load_artifact(self, assets: AssetManager, relpath: str):
@@ -304,18 +353,45 @@ class Workflow:
         return Path(res["path"]) if res.get("path") else None
 
     def _shot_video(self, assets, project, idx, shot, prompt_rec, first_frame, vcfg,
-                    context_images: list | None = None):
-        """Seedance 生成 + 自测2(视频QC，带参考图上下文) + 不通过则修订提示词重生成。
+                    context_images: list | None = None, escalation: int = 0):
+        """视频生成 + 自测2(视频QC，带参考图上下文) + 不通过则修订提示词重生成。
+        动态路由按实时价格为每条镜头选最优模型；QC 失败自动升档。
         支持 task_id 断点续传。"""
         sid = shot["shot_id"]
         stem = f"{assets.ep_stem(idx)}_shot{sid:02d}"
         key = TaskManager.make_key(project, "shot_video", idx, sid)
         max_regen = int(self.settings.get("runtime", {}).get("qc_max_regenerations", 1))
         bible = assets.load_json("style_bible.json", {})
+        refs = assets.reference_images(assets.load_config())
+        fps = int(vcfg.get("fps", 24))
+
+        def resolve_decision(params, attempt, payload_decisions, input_video):
+            """返回 (RouteDecision|None, model, est_rmb)；同一次 attempt 复用已存决策"""
+            saved = payload_decisions.get(str(attempt))
+            if saved and self.routing_active:
+                d = RouteDecision(**saved)
+                params["resolution"] = d.resolution
+                return d, d.model, d.cost_rmb
+            if self.routing_active:
+                d = self.router.select(
+                    ratio=params["ratio"], resolution=params["resolution"],
+                    duration=params["duration"], fps=fps,
+                    has_first_frame=bool(first_frame), has_input_video=bool(input_video),
+                    n_references=len(refs), escalation=escalation + attempt)
+                if d:
+                    params["resolution"] = d.resolution
+                    return d, d.model, d.cost_rmb
+                if not self.router.cfg.get("fallback_to_fixed", True):
+                    raise RuntimeError("动态路由无满足约束的视频模型")
+                log.warning("动态路由无可用模型，回退固定 Seedance 链路")
+            model = self.seedance._pick_model(has_image=bool(first_frame))
+            est = self.costs.estimate_video_cost(params, model, fps)
+            return None, model, est
 
         def fn():
             payload = self.tasks.payload_of(key)
             task_ids = payload.get("task_ids", {})
+            decisions = payload.get("decisions", {})
             attempt = int(payload.get("attempt", 0))
             prompt = payload.get("prompt") or prompt_rec["prompt"]
             params = dict(prompt_rec.get("params", {}))
@@ -335,26 +411,31 @@ class Workflow:
             while True:
                 suffix = "" if attempt == 0 else f"_v{attempt + 1}"
                 clip = assets.path("clips", f"{stem}{suffix}.mp4")
+                decision, model, est = resolve_decision(params, attempt, decisions,
+                                                        input_video)
+                decisions[str(attempt)] = decision.to_dict() if decision else None
                 # 预算: 原子地检查+预占本条预估成本，结算后释放(并发安全)
-                model = self.seedance._pick_model(has_image=bool(first_frame))
-                est = self.costs.estimate_video_cost(params, model,
-                                                     int(vcfg.get("fps", 24)))
                 self.costs.acquire(project, est)
                 try:
-                    # 断点续传: 已提交未下载的 seedance 任务直接复用
+                    # 断点续传: 已提交未下载的 video 任务直接复用
                     task_id = task_ids.get(str(attempt))
                     if not task_id:
-                        task_id = self.seedance.create_task(
+                        task_id = self.video_client.create_task(
                             prompt, first_frame=first_frame, input_video=input_video,
-                            params=params, model=model)
+                            params=params, model=model, decision=decision,
+                            reference_images=refs)
                         task_ids[str(attempt)] = task_id
                         self.tasks.update_payload(key, {
-                            "task_ids": task_ids, "attempt": attempt, "prompt": prompt})
-                    info = self.seedance.generate(prompt, clip, first_frame=first_frame,
-                                                  input_video=input_video,
-                                                  params=params, model=model, task_id=task_id)
+                            "task_ids": task_ids, "attempt": attempt, "prompt": prompt,
+                            "decisions": decisions})
+                    info = self.video_client.generate(
+                        prompt, clip, first_frame=first_frame, input_video=input_video,
+                        params=params, model=model, task_id=task_id, decision=decision,
+                        reference_images=refs)
                 finally:
                     self.costs.release(project, est)
+                if decision:
+                    self.route_log[key] = decision.to_dict()
                 frames = self.analyzer.extract_qc_frames(
                     clip, assets.path("frames"), f"{stem}{suffix}")
                 qc = self.agents["qc"].review(frames, prompt, bible,
@@ -365,6 +446,8 @@ class Workflow:
                         log.warning("镜头 %s QC 未通过但已达重生成上限，保留最佳结果", stem)
                     return {"clip": str(clip), "qc": qc, "attempts": attempt + 1,
                             "prompt": prompt, "seedance_task_id": info["task_id"],
+                            "model": info.get("model"),
+                            "router": decision.to_dict() if decision else None,
                             "duration": float(params.get("duration", 5)),
                             "shot_id": sid}
                 log.info("镜头 %s QC 未通过(score=%s)，修订提示词后重生成", stem, qc.get("score"))
@@ -509,7 +592,8 @@ class Workflow:
                     first_frame = self._shot_keyframe(assets, project, idx, sh,
                                                       prec, vcfg, refs, prev_tail)
                     return self._shot_video(assets, project, idx, sh, prec,
-                                            first_frame, vcfg, context_images=refs[:1])
+                                            first_frame, vcfg, context_images=refs[:1],
+                                            escalation=1)
 
                 bad_shots = [sh for sh in shots if sh["shot_id"] in bad_ids]
                 if mode == "chain":
@@ -623,6 +707,9 @@ class Workflow:
         for group in ("video", "subtitle", "audio", "runtime"):
             if isinstance(pcfg.get(group), dict):
                 deep_merge(self.settings.setdefault(group, {}), pcfg[group])
+        # 项目级 model_routing 覆盖生效(可能改变视频客户端与路由开关)
+        self.router.reconfigure(self.settings)
+        self._setup_video_client()
 
         # 配置变更检测: project.yaml(单文件 brief)被修改 -> 清空旧缓存全部重新生成;
         # 未修改 -> 正常断点续跑
@@ -685,6 +772,29 @@ class Workflow:
 
         report = None
         if enabled("report"):
+            if self.routing_active and self.route_log:
+                by_model: dict[str, int] = {}
+                routed = baseline = 0.0
+                fixed_model = (self.seedance_cfg.get("default_model")
+                               or self.seedance_cfg["models"]["pro"])
+                fixed_res = vcfg.get("gen_resolution") or vcfg.get("resolution", "1080p")
+                for d in self.route_log.values():
+                    by_model[d["model"]] = by_model.get(d["model"], 0) + 1
+                    routed += float(d["cost_rmb"])
+                    baseline += self.costs.estimate_video_cost(
+                        {"resolution": fixed_res, "ratio": d["ratio"],
+                         "duration": d["duration"]}, fixed_model, int(vcfg.get("fps", 24)))
+                assets.save_json("outputs/route_decisions.json", {
+                    "enabled": True, "mode": self.router.cfg.get("mode"),
+                    "catalog_source": self.router.source,
+                    "catalog_at": self.router.catalog.get("fetched_at", 0),
+                    "usd_to_rmb": self.router.usd_to_rmb,
+                    "shots": len(self.route_log), "by_model": by_model,
+                    "routed_cost_rmb": round(routed, 2),
+                    "fixed_baseline_rmb": round(baseline, 2),
+                    "saved_rmb": round(max(0.0, baseline - routed), 2),
+                    "decisions": self.route_log,
+                })
             report = self._stage_report(assets, name)
         log.info("=== 项目 %s 完成 ===", name)
         return report or {"project": name, "status": "stages-done"}

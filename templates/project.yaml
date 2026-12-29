@@ -64,3 +64,9 @@ runtime:
   qc_max_regenerations: 1   # 自测2: 视频质量重生成上限
   consistency_check: true   # 自测3: 跨镜头人物一致性
   consistency_max_regenerations: 1
+  # model_routing:           # 可选: 动态模型路由(实时价格选最高性价比视频模型)
+  #   enabled: true          # 需设 MODELFLARE_API_KEY；false=沿用固定 Seedance 链路
+  #   mode: balanced         # cost=最低价 / balanced=性价比最高 / quality=质量优先
+  #   tier_floor: 0.70       # 质量下限，QC 失败自动升档
+  #   allow_resolution_fallback: true
+  #   attach_references: true

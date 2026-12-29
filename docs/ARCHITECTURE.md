@@ -1,6 +1,7 @@
 # ai-studio 架构与输入输出详解
 
 > 批量 AI 视频生成工作流。**Qwen 负责全部 LLM 任务，Seedance 只负责视频生成。**
+> 可选动态模型路由：按 Modelflare 实时视频 API 价格切换最优视频模型，固定链路原样保留。
 > 本文档说明每个模块的用途、全部输入/输出路径、文件格式与数据流。
 > 快速上手见 [README.md](../README.md)。
 
@@ -22,8 +23,9 @@ plan ──qwen─────> 批量剧集规划(plan.json, N集)
    ├─ shots       镜头级生成(并发):
    │    ├─ keyframe   关键帧文生图 ──wan2.2─> keyframes/*.png
    │    │    └─ 自测1: vs参考图 ──qwen-vl─ 不合格→修订重绘
-   │    └─ shot_video 视频生成    ──seedance─> clips/*.mp4
-   │         └─ 自测2: 抽帧QC ──qwen-vl─ 不合格→修订重生成
+   │    └─ shot_video 视频生成    ──路由/seedance─> clips/*.mp4
+   │         ├─ 动态路由(可选): 实时价格 → 选最优模型/分辨率
+   │         └─ 自测2: 抽帧QC ──qwen-vl─ 不合格→升档重生成
    ├─ consistency 自测3: 跨镜头人物一致性 ──qwen-vl─
    │    └─ 不合格镜头→定向重生成→重开剪辑
    ├─ subtitles   字幕生成/翻译   ──qwen──> subtitles/epNN_lang.srt
@@ -42,7 +44,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 
 | 文件 | 用途 |
 |---|---|
-| `main.py` | CLI 入口。子命令: `init`(建项目, 支持 `--brief`) / `run`(跑工作流, **可直接传单文件 brief YAML**) / `batch`(批量多项目) / `status`(任务状态) / `report`(报告) / `list`(项目列表)。负责参数解析、brief 相对路径解析、退出码(0成功/1失败/2预算熔断/130中断) |
+| `main.py` | CLI 入口。子命令: `init`(建项目, 支持 `--brief`) / `run`(跑工作流, **可直接传单文件 brief YAML**) / `batch`(批量多项目) / `status`(任务状态) / `report`(报告) / `pricing`(实时视频价格+最优模型推荐) / `list`(项目列表)。负责参数解析、brief 相对路径解析、退出码(0成功/1失败/2预算熔断/130中断) |
 | `utils.py` | 公共工具: 配置加载、日志、JSON 读写、`deep_merge`(项目级配置覆盖)、图片→base64 data URL、ffmpeg/ffprobe 封装(含 Windows 瞬时文件锁重试)、LLM 输出 JSON 稳健提取 |
 | `requirements.txt` | Python 依赖: `requests` + `PyYAML`（ffmpeg 为外部二进制，需在 PATH） |
 | `templates/project.yaml` | **单文件项目模板**: 复用时复制改名，只编辑这一个文件(内联故事+参考图+集数+规格+可选覆盖项) |
@@ -50,14 +52,16 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `tests/edge_test.py` | 边界/破坏性测试: 缺上游产物、非法 LLM 输出防御、init 覆盖保护、报告刷新、并发写竞态、故障注入+预占释放 |
 | `tests/brief_test.py` | 单文件测试: brief 自动建项目、项目级覆盖生效、改文件清缓存、未改续跑零成本 |
 | `tests/upscale_test.py` | 成本测试: 生成/输出分辨率分离与计费、外部超分钩子逐镜头调用、超分失败处理 |
+| `tests/router_test.py` | 动态路由测试: 实时价格拉取/缓存/离线快照、双计费模型、约束与策略、端到端计费、Modelflare API 结构 |
 
 ### 2.2 `config/` — 配置层（全部 YAML，改配置不改代码）
 
 | 文件 | 用途 |
 |---|---|
-| `settings.yaml` | 全局设置: 运行模式(real/mock)、并发/重试/预算、三道自测开关与次数、视频默认规格、字幕、BGM、ffmpeg 路径、**价格表(成本估算)** |
+| `settings.yaml` | 全局设置: 运行模式(real/mock)、并发/重试/预算、三道自测开关与次数、视频默认规格、字幕、BGM、ffmpeg 路径、**价格表(成本估算)**、`runtime.model_routing`(动态路由开关与策略) |
 | `qwen.yaml` | 百炼 DashScope: API 地址、密钥环境变量名、三个模型 ID(文本/视觉/文生图)、各 agent 采样温度、文生图参数 |
 | `seedance.yaml` | 火山方舟 Ark: API 地址、密钥环境变量名、模型 ID(2.6/1.0pro/lite)、轮询间隔/超时、默认生成参数(分辨率/时长/比例等) |
+| `pricing_snapshot.json` | 随仓库分发的视频 API 价格静态快照(85 个模型，含能力约束与档位)，断网且无缓存时的最终回退 |
 
 ### 2.3 `agents/` — 8 个 Qwen 智能体（全部 LLM 任务）
 
@@ -81,12 +85,14 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 |---|---|
 | `qwen_client.py` | `QwenClient`: 百炼 OpenAI 兼容接口 `chat`(文本)/`vision`(图片理解)/`chat_json`(JSON+解析失败自动修复)；DashScope 原生异步接口 `generate_image`(wan 文生图: 提交→轮询→下载)。指数退避重试(429/5xx)、用量回调计费。`MockQwenClient`: 离线返回 canned JSON + ffmpeg 占位图 |
 | `seedance_client.py` | `SeedanceClient`: 方舟异步视频任务 `create_task`(文生视频/首帧/首尾帧/输入视频，参数以 `--flag` 追加 prompt)→`wait_task`(轮询)→`generate`(下载+计费)。task_id 支持断点续传。`MockSeedanceClient`: ffmpeg testsrc2 占位视频，成本按真实分辨率估算 |
+| `router_client.py` | `ModelflareVideoClient`: 动态路由执行层，统一视频入口 `POST /v1/videos`→`GET /v1/videos/{id}`→`GET /v1/videos/{id}/content`，构造 `content[]` 多模态消息(text/first_frame/reference_image/video_url)，按实时目录价格写回 usage；`MockRouterVideoClient`: 离线占位视频但走真实路由决策与实时价格计费 |
 
 ### 2.5 `pipeline/` — 编排与基础设施
 
 | 文件 | 用途 |
 |---|---|
-| `workflow.py` | **核心编排器** `Workflow`: 12 个阶段按序执行；镜头级线程池并发(parallel)或尾帧串行(chain)；三道自测闭环与定向重生成；LLM 输出规范化防御；**项目级配置覆盖**(video/subtitle/audio/runtime 原地合并)；**配置变更检测**(project.yaml 哈希变化→清空缓存重新生成)；`write_report` 报告生成 |
+| `workflow.py` | **核心编排器** `Workflow`: 12 个阶段按序执行；镜头级线程池并发(parallel)或尾帧串行(chain)；三道自测闭环与定向重生成；LLM 输出规范化防御；**项目级配置覆盖**(video/subtitle/audio/runtime 原地合并)；**配置变更检测**(project.yaml 哈希变化→清空缓存重新生成)；**视频客户端选择**(固定 Seedance / 动态路由自动切换)；`write_report` 报告生成 |
+| `model_router.py` | `PricingCatalog`: 实时拉取 Modelflare 视频价格页内嵌 JSON → 规范化 85 个模型能力/价格/汇率 → 缓存(`database/pricing_cache.json`)与快照回退；按输入(输入视频折扣/参考图)+输出(分辨率/时长/token)计价，在能力约束下执行 `cost/balanced/quality` 策略与 QC 升档 |
 | `task_manager.py` | `TaskManager`(SQLite): 任务唯一键 `项目:阶段:集:镜`，状态机 pending/running/done/failed/skipped；**断点续跑**(done 复用结果)；`reopen` 定向重开任务；`delete_project` 配置变更清缓存；`update_payload` 记录 Seedance task_id 防重复计费；usage 用量流水表 |
 | `asset_manager.py` | `AssetManager`: 项目目录脚手架(10 个子目录)、project.yaml 读写、参考图解析(通配符)、输入拷贝、产物路径约定、manifest 成片清单 |
 | `video_editor.py` | `VideoEditor`(ffmpeg): 可选外部 AI 超分钩子(命令模板逐镜头)→`normalize` 统一规格(**lanczos** 缩放+黑边/帧率/补静音轨)→`concat` 拼接→`burn_subtitles` 字幕烧录→`mix_bgm` BGM 混音；Windows 路径转义规避；瞬时失败重试 |
@@ -150,7 +156,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `video.continuity_mode` | str | `parallel`(独立关键帧+并发，快) / `chain`(上一镜尾帧接下一镜首帧，串行，衔接最强) |
 | `subtitle.*` | dict | **可选覆盖**全局字幕设置: languages/burn_in/font_size |
 | `audio.*` | dict | **可选覆盖**: bgm_file/bgm_volume |
-| `runtime.*` | dict | **可选覆盖**: budget_rmb/max_workers/各自测开关与次数 |
+| `runtime.*` | dict | **可选覆盖**: budget_rmb/max_workers/各自测开关与次数/`model_routing` 动态路由开关与策略 |
 
 覆盖规则: 项目级 `video/subtitle/audio/runtime` 深度合并到全局 `settings.yaml` 之上，
 仅对本项目生效；模型 ID/价格表/网络参数仍为全局(config/*.yaml)。
@@ -166,6 +172,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | | `keyframe_qc` / `keyframe_max_regenerations` | 自测1开关/重绘上限(默认 true/2) |
 | | `qc_max_regenerations` | 自测2视频重生成上限(默认1) |
 | | `consistency_check` / `consistency_max_regenerations` | 自测3开关/重生成轮数(默认 true/1) |
+| | `model_routing` | 动态路由: enabled(默认 false)/mode(cost/balanced/quality)/refresh_hours/tier_floor/allow_resolution_fallback/attach_references/max_price_rmb/exclude_models/prefer_vendors/only_models/fallback_to_fixed |
 | `video` | ratio/resolution/fps 等 | 项目级未配置时的默认值 |
 | `audio` | `bgm_file` / `bgm_volume` | BGM 文件路径(相对项目目录)/音量(0.25) |
 | `subtitle` | `languages` / `burn_in` / `font_size` | 字幕语言列表(如 [zh,en])/是否烧录/字号 |
@@ -178,6 +185,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 |---|---|
 | 环境变量 `DASHSCOPE_API_KEY` | 阿里云百炼(Qwen/wan)，`config/qwen.yaml api_key_env` 可改名 |
 | 环境变量 `ARK_API_KEY` | 火山方舟(Seedance)，`config/seedance.yaml api_key_env` 可改名 |
+| 环境变量 `MODELFLARE_API_KEY` | 仅在 `runtime.model_routing.enabled: true` 时需要(动态路由统一视频 API)，`model_routing.api_key_env` 可改名 |
 | ffmpeg / ffprobe | 需在 PATH，或改 `settings.yaml ffmpeg.bin` |
 | Python ≥ 3.10 | `pip install -r requirements.txt` |
 
@@ -192,7 +200,8 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `epNN_final.mp4` | edit | **成片**: 全部镜头拼接+规格统一+字幕烧录+可选BGM。规格=project.yaml 的 ratio/resolution |
 | `epNN_marketing.json` | marketing | 各平台发布物料: `{platforms: {douyin: {title, description, tags[], cover_text}, ...}}` |
 | `report.md` | report | 人读报告: 总成本/分模型成本/任务统计表/一致性自测结果/失败任务/成片清单 |
-| `report.json` | report | 机读版同上，含 `cost`(total_rmb/by_provider/by_model/video_seconds)、`tasks`、`failed`、`outputs` |
+| `report.json` | report | 机读版同上，含 `cost`(total_rmb/by_provider/by_model/video_seconds)、`tasks`、`failed`、`outputs`、可选 `routing` 路由汇总 |
+| `route_decisions.json` | shots/report | 动态路由决策记录: 逐镜头 `model/resolution/cost_rmb/tier/reason/alternatives` + 相对固定链路节省额 |
 
 ### 4.2 中间产物 — `projects\<项目>\`（可追溯 / 断点续跑依据）
 
@@ -240,6 +249,10 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `video_tokens / duration` | 视频 token(w×h×fps×时长/1024)与秒数 |
 | `cost_rmb / ts` | 估算成本(元)与时间 |
 
+### 4.4 价格缓存 — `database\pricing_cache.json`
+
+实时拉取 `https://modelflare.dev/zh/pricing?view=media&type=video` 后的规范化缓存（按 `refresh_hours` 刷新，gitignore）。加载优先级：**实时拉取 → 缓存 → `config/pricing_snapshot.json` 静态快照**；断网不影响运行。
+
 ---
 
 ## 5. 命名规则
@@ -281,3 +294,35 @@ prompts/ep01_prompts.json 的 shot_id=2 条目
   └─ 全集完成后: 代表帧参与跨镜头一致性自测
         不合格 → 修订视频提示词+关键帧 → 定向重生成 → 重开 edit
 ```
+
+## 8. 动态模型路由（可选）
+
+固定链路（Qwen 全部 LLM + Seedance 直连）保持原样；`runtime.model_routing.enabled: true` 时仅在视频生成节点切换执行层。
+
+```
+PricingCatalog.load()
+  ├─ GET modelflare.dev/zh/pricing?view=media&type=video
+  ├─ 解析 <script id="modelflare-public-content-data"> JSON
+  │    contract.type=video + openai-video 入口 → 85 个 ModelSpec
+  │    (ratios/resolutions/durations/max_references/prices/cny_rate/tier)
+  └─ 缓存 database/pricing_cache.json → 断网回退 config/pricing_snapshot.json
+
+Shot 决策 (workflow._shot_video → resolve_decision)
+  ├─ 能力过滤: 画幅 / 时长 / 参考图数量 / 质量下限 / 白黑名单 / 单条上限
+  ├─ 成本估算: 按秒(price×duration) 或 按token(w×h×fps×t/1024×每百万价)
+  │    + 输入视频优惠档 + 生成分辨率向下兼容(lanczos 放大补足输出)
+  ├─ 排序: cost=最低价 / balanced=最低单位质量成本 / quality=最高档位
+  └─ 决策写 payload.decisions[str(attempt)]，断点续跑复用同一模型
+
+执行 (providers/router_client.py)
+  ├─ POST /v1/videos (content: text + first_frame + reference_image + video_url)
+  ├─ GET /v1/videos/{id} 轮询 (queued/in_progress → completed/failed)
+  ├─ GET /v1/videos/{id}/content 下载
+  └─ usage 写回实时目录估价(cost_rmb 覆盖 settings 估算)，参与预算预占/熔断
+
+QC 闭环升级
+  ├─ 自测2/3 不合格 → escalation +1 → 切换 quality 策略并抬高 tier_floor
+  └─ 自动换更高档模型重生成，避免廉价模型反复失败
+```
+
+CLI 查看实时价格与推荐：`python main.py pricing --refresh [--mode balanced]`。

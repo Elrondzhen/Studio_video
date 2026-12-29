@@ -12,6 +12,7 @@
   python main.py batch <项目1> <项目2> ... | --all [--mock]
   python main.py status <项目名>
   python main.py report <项目名>
+  python main.py pricing [--refresh] [--mode balanced]   # 实时价格与最优模型推荐
   python main.py list
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pathlib import Path
 
 from pipeline.asset_manager import AssetManager
 from pipeline.cost_tracker import BudgetExceeded, CostTracker
+from pipeline.model_router import PricingCatalog
 from pipeline.task_manager import TaskManager
 from pipeline.workflow import STAGES, Workflow, write_report
 from utils import ROOT, load_configs, load_yaml, setup_logging
@@ -194,6 +196,32 @@ def cmd_report(args, cfgs):
     return 0
 
 
+def cmd_pricing(args, cfgs):
+    """实时读取 Modelflare 视频价格并展示当前规格下的最优模型"""
+    cat = PricingCatalog(cfgs["settings"])
+    if args.refresh:
+        cat.load(force=True)
+    cat.cfg["mode"] = args.mode or cat.cfg.get("mode", "balanced")
+    v = cfgs["settings"].get("video", {})
+    ratio = args.ratio or v.get("ratio", "3:4")
+    res = args.resolution or v.get("gen_resolution") or v.get("resolution", "1080p")
+    dur = args.duration or int(v.get("shot_duration", 5))
+    print(f"价格来源: {cat.source} | 视频模型 {len(cat.catalog.get('models', []))} 个 | "
+          f"汇率 {cat.usd_to_rmb} | 缓存 {cat.cache_path}")
+    print(f"规格: {ratio} / 生成{res} / {dur}s / 策略 {cat.cfg['mode']}\n")
+    best = cat.select(ratio=ratio, resolution=res, duration=dur,
+                      has_first_frame=True, n_references=1)
+    if not best:
+        print("无满足约束的模型，请检查 model_routing 过滤条件")
+        return 1
+    print(f"最优: {best.model} ({best.vendor}) 生成{best.resolution} "
+          f"¥{best.cost_rmb:.2f}/条 | 档位{best.tier} | {best.reason}")
+    print("备选:")
+    for a in best.alternatives:
+        print(f"  {a['model']:<30} ¥{a['cost_rmb']:.2f} 档位{a['tier']}")
+    return 0
+
+
 def cmd_list(args, cfgs):
     projects_dir = Path(cfgs["settings"]["app"]["projects_dir"])
     if not projects_dir.is_absolute():
@@ -252,6 +280,15 @@ def build_parser():
     p = sub.add_parser("report", help="生成/查看项目报告")
     p.add_argument("name")
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("pricing", help="实时读取视频 API 价格并推荐最优模型")
+    p.add_argument("--refresh", action="store_true", help="强制拉取实时价格(忽略缓存)")
+    p.add_argument("--mode", choices=["cost", "balanced", "quality"], default=None,
+                   help="性价比策略(默认取 config/settings.yaml)")
+    p.add_argument("--ratio", default=None)
+    p.add_argument("--resolution", default=None)
+    p.add_argument("--duration", type=int, default=None)
+    p.set_defaults(fn=cmd_pricing)
 
     p = sub.add_parser("list", help="列出所有项目")
     p.set_defaults(fn=cmd_list)

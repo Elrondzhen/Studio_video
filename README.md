@@ -12,6 +12,7 @@
 - 🧩 **两种连续性模式** — `parallel` 并发快产 / `chain` 上一镜尾帧接下一镜首帧
 - ⏯️ **断点续跑** — SQLite 任务持久化，Seedance 任务 ID 落库，中断重跑不重复计费
 - 💰 **成本管控** — 人民币成本追踪 + 单项目预算熔断
+- 🛰️ **动态模型路由（可选）** — 实时拉取 Modelflare 视频 API 价格，在画幅/分辨率/参考图能力约束下自动选性价比最高的模型；固定链路原样保留
 - 🌏 **多语言字幕** + 抖音 / B站 / YouTube 发布物料
 - 🧪 **离线 mock 模式** — 无需 API key 跑通全流程
 
@@ -40,6 +41,7 @@
 | FFmpeg / FFprobe | 需在 PATH 中，或在 `config/settings.yaml` 指定绝对路径 |
 | 阿里云百炼 API Key | Qwen 文本/视觉 + wan 文生图，[申请地址](https://bailian.console.aliyun.com) |
 | 火山方舟 API Key | Seedance 视频生成，[申请地址](https://console.volcengine.com/ark) |
+| Modelflare API Key（可选） | 仅在开启动态模型路由时需要，[申请地址](https://modelflare.dev) |
 
 ## 🚀 安装
 
@@ -58,12 +60,14 @@ ffmpeg -version   # 验证 ffmpeg 可用
 # Windows PowerShell
 $env:DASHSCOPE_API_KEY = "sk-..."   # 阿里云百炼
 $env:ARK_API_KEY       = "..."      # 火山方舟
+$env:MODELFLARE_API_KEY = "..."     # 可选: 动态模型路由
 ```
 
 ```bash
 # Linux / macOS
 export DASHSCOPE_API_KEY="sk-..."
 export ARK_API_KEY="..."
+export MODELFLARE_API_KEY="..."     # 可选: 动态模型路由
 ```
 
 ### 模型
@@ -115,6 +119,7 @@ python main.py run my_story.yaml          # 真实生成
 | `python main.py batch <项目1> <项目2>` / `batch --all` | 批量运行多项目 |
 | `python main.py status <项目名>` | 任务状态 + 失败原因 + 累计成本 |
 | `python main.py report <项目名>` | 生成/查看项目报告 |
+| `python main.py pricing [--refresh] [--mode balanced]` | 实时拉取视频 API 价格并推荐最优模型 |
 | `python main.py list` | 列出所有项目 |
 
 常用参数：`--mock` 离线模式 · `--only shots,edit` 只跑指定阶段 · `--episodes 1,3` 只跑指定集 · `--workers 4` 镜头并发数
@@ -146,15 +151,39 @@ python main.py run my_story.yaml          # 真实生成
 - 预算熔断：提交前原子"检查+预占"，超限停止生成（退出码 2），调高预算后重跑即续传；默认单项目预算 ¥500
 - ⚠️ `settings.yaml` 价格表为估算值，请按官网最新价格校准
 
+## 🛰️ 动态模型路由（可选）
+
+实时读取 [Modelflare 视频价格页](https://modelflare.dev/zh/pricing?view=media&type=video) 内嵌的 API 价格数据（85 个视频模型、按秒/按 token、输入视频优惠档、汇率），在**画幅、分辨率、时长、参考图数量**等能力约束下，为每个镜头挑选性价比最高的模型。
+
+```yaml
+# config/settings.yaml -> runtime.model_routing（或写进单文件 brief 的 runtime 里）
+runtime:
+  model_routing:
+    enabled: true            # false=完全沿用原固定链路(Qwen + Seedance 直连)
+    mode: balanced           # cost=最低价 / balanced=性价比最高 / quality=质量优先
+    api_key_env: MODELFLARE_API_KEY
+    refresh_hours: 6         # 实时价格缓存 TTL，过期自动重拉；断网回退缓存→静态快照
+    tier_floor: 0.70         # 质量下限，默认排除 fast/mini/lite
+    allow_resolution_fallback: true  # 生成分辨率不支持时选更省钱的相邻档+lanczos放大
+    attach_references: true  # 附带参考图作 reference_image（不加价，提升一致性）
+    max_price_rmb: null      # 可选单条上限
+    exclude_models: []       # 可选黑名单 / prefer_vendors / only_models
+    fallback_to_fixed: true  # 无 key 或无候选时自动回退固定 Seedance 链路
+```
+
+- **固定链路不变**：`enabled: false`（默认）或未设 `MODELFLARE_API_KEY` 时，走原有 Qwen + Seedance 直连流程
+- **输入与输出双重优化**：计价同时考虑输入视频折扣档、参考图复用、输出分辨率/时长；QC 或一致性不合格时自动升档换更可靠模型
+- **可观测**：`python main.py pricing --refresh` 查看实时价格与最优模型；`outputs/route_decisions.json` 与 `report.md` 记录逐镜头路由及相对固定链路的节省额
+
 ## 📂 目录结构
 
 ```
 studio/
 ├── main.py                 # CLI 入口
-├── config/                 # qwen.yaml / seedance.yaml / settings.yaml
+├── config/                 # qwen.yaml / seedance.yaml / settings.yaml / pricing_snapshot.json
 ├── agents/                 # 8 个 Qwen 智能体（策划/编剧/分镜/提示词/连续性/本地化/QC/营销）
-├── providers/              # qwen_client / seedance_client（各含 Mock 实现）
-├── pipeline/               # 工作流编排 / SQLite 任务 / 资产 / ffmpeg 剪辑 / 成本
+├── providers/              # qwen_client / seedance_client / router_client（各含 Mock 实现）
+├── pipeline/               # 工作流编排 / 动态路由 / SQLite 任务 / 资产 / ffmpeg 剪辑 / 成本
 ├── media/                  # 关键帧生成 / 视频抽帧 / 字幕处理
 ├── templates/project.yaml  # ⭐ 单文件项目模板（复用时只改这个文件的副本）
 ├── projects/               # 每个项目一个目录（输入 + 全部产物）
@@ -174,12 +203,14 @@ python tests/smoke_test.py   # 冒烟: parallel/chain 双模式 + 断点续跑 +
 python tests/edge_test.py    # 边界: 非法LLM输出/缺产物/覆盖保护/报告刷新/并发竞态/故障注入
 python tests/brief_test.py   # 单文件: brief建项目/改文件清缓存/续跑零成本
 python tests/upscale_test.py # 成本: 生成/输出分辨率分离计费 + 超分钩子 + 失败处理
+python tests/router_test.py  # 路由: 实时价格/缓存回退/双计费/策略/端到端+API结构
 ```
 
 ## ⚠️ 已知限制
 
 - 示例项目参考图为纯色占位图，真实使用前请替换
-- Seedance 2.6 的确切模型 ID 需从方舟控制台获取后填入配置
+- Seedance 2.6 的确切模型 ID 需从方舟控制台获取后填入配置（开启动态路由后由 Modelflare 模型 ID 接管）
+- 动态路由价格为 Modelflare 聚合价，随供应商调整实时变化；质量档位为启发式估计，可用 `only_models` / `tier_floor` 收敛
 - Seedance 1.0 系列无声（成片补静音轨，可配 BGM）；支持音频的版本会保留原声
 - 同一项目请勿在两个进程同时运行（无跨进程锁，会重复计费）
 - `chain` 模式一致性重生成只修复被标记镜头，其后镜头衔接如有问题可 `--only shots,consistency,edit` 重跑

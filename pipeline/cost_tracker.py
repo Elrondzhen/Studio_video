@@ -63,7 +63,8 @@ class CostTracker:
 
     # ---------- 记录 (作为 provider 的 usage_cb) ----------
     def record(self, rec: dict) -> None:
-        cost = self.estimate(rec)
+        # 动态路由提供实时价格目录的精确估价时直接采用，否则按 settings 价格表估算
+        cost = rec["cost_rmb"] if rec.get("cost_rmb") is not None else self.estimate(rec)
         project = self.current_project or "_unknown"
         self.tasks.record_usage(project, rec, cost)
         log.info("用量 %s/%s %s -> ¥%.4f (项目累计 ¥%.2f)",

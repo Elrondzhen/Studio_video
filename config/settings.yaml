@@ -19,6 +19,23 @@ runtime:
   consistency_check: true # 跨镜头人物一致性自测(实际画面对比)
   consistency_max_regenerations: 1  # 一致性不合格镜头最多重生成轮数
   budget_rmb: 500.0       # 单项目预算上限(元)，超出则暂停生成 (4K 单条约 ¥26-37)
+  # 动态模型路由(可选): 实时读取 Modelflare 视频 API 价格选最高性价比模型。
+  # enabled=false 时完全沿用原固定链路(Qwen + Seedance 直连)；
+  # enabled=true 需设置 MODELFLARE_API_KEY，无 key 时自动回退固定链路。
+  model_routing:
+    enabled: false         # true=开启动态路由
+    mode: balanced         # cost=最低价 / balanced=性价比最高 / quality=质量优先
+    api_base: https://modelflare.dev/v1
+    api_key_env: MODELFLARE_API_KEY
+    refresh_hours: 6       # 实时价格缓存有效期(小时)，过期自动重新拉取
+    tier_floor: 0.70       # 最低质量档位(排除 fast/mini/lite)，QC 失败自动升档
+    allow_resolution_fallback: true  # 生成分辨率不支持时改用更省钱的相邻档+放大
+    attach_references: true # 附带参考图作 reference_image(不加价，提升人物一致性)
+    max_price_rmb: null    # 可选单条上限(元)
+    exclude_models: []     # 可选黑名单，如 [seedance-2.0-mini]
+    prefer_vendors: []     # 可选优先厂商，如 [ByteDance, Alibaba Cloud]
+    only_models: []        # 可选白名单(限定候选)
+    fallback_to_fixed: true # 路由不可用/无候选时回退固定 Seedance 链路
 
 video:
   ratio: "3:4"
