@@ -22,12 +22,17 @@ runtime:
 
 video:
   ratio: "3:4"
-  resolution: 4k
+  gen_resolution: 1080p   # Seedance 生成分辨率(计费按这个): 480p/720p/1080p/2k/4k
+  resolution: 4k          # 成片输出分辨率: 生成后 ffmpeg lanczos 放大/缩小到该规格
   fps: 24
   shot_duration: 5        # 单镜头默认时长(秒), seedance 支持 5/10
   continuity_mode: parallel   # parallel=独立关键帧并行生成; chain=上一镜尾帧接下一镜首帧(串行)
   watermark: false
   camera_fixed: false
+  upscale:
+    method: ffmpeg        # ffmpeg=lanczos插值(免费) | command=外部AI超分(Real-ESRGAN/Topaz等)
+    command: null         # method=command 时的命令模板, {input}/{output} 占位, 逐镜头处理
+    # 示例(Real-ESRGAN 包装脚本): "python tools/sr.py --in {input} --out {output}"
 
 audio:
   bgm_file: null          # 可选背景音乐文件路径(相对项目目录或绝对路径)

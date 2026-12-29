@@ -19,7 +19,7 @@ task:
 
 # 生成参数默认值(可被分镜/提示词覆盖)，以 --flag 形式追加到 prompt
 params:
-  resolution: 4k           # 480p / 720p / 1080p / 4k
+  resolution: 1080p        # 生成分辨率(计费依据); 通常被项目 video.gen_resolution 覆盖
   duration: 5              # 5 / 10 秒
   ratio: "3:4"             # 16:9 / 9:16 / 1:1 / 3:4 / 4:3 / 21:9 / adaptive(图生视频)
   camerafixed: false

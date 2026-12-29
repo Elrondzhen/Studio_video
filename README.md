@@ -134,8 +134,16 @@ python main.py run my_story.yaml          # 真实生成
 ## 💰 成本与预算
 
 - 计价：文本按千 token、图片按张、视频按 `宽×高×fps×时长/1024` token；Seedance 2.6 美元价经汇率换算为人民币
-- 参考量级：**4K 3:4 单条 5s 视频约 ¥26**；默认单项目预算 ¥500（`runtime.budget_rmb`）
-- 预算熔断：提交前原子"检查+预占"，超限停止生成（退出码 2），调高预算后重跑即续传
+- **生成/输出分辨率分离**（省钱关键）：`video.gen_resolution` 决定生成与计费，`video.resolution` 决定成片规格，ffmpeg lanczos 放大补足：
+
+| 策略 | 配置 | 单条 5s 成本 |
+|---|---|---|
+| 草稿试错 | `gen_resolution: 480p` | ≈¥1.3 |
+| **推荐：1080p 生成 + 4K 输出** | `gen_resolution: 1080p, resolution: 4k` | **≈¥6.6（省 75%）** |
+| 原生 4K | `gen_resolution: 4k` | ≈¥26.3 |
+
+- 想要真细节提升而非插值放大：`video.upscale.method: command` 接外部 AI 超分（Real-ESRGAN / Topaz 等，命令模板 `{input}`/`{output}` 逐镜头处理）
+- 预算熔断：提交前原子"检查+预占"，超限停止生成（退出码 2），调高预算后重跑即续传；默认单项目预算 ¥500
 - ⚠️ `settings.yaml` 价格表为估算值，请按官网最新价格校准
 
 ## 📂 目录结构
@@ -165,6 +173,7 @@ studio/
 python tests/smoke_test.py   # 冒烟: parallel/chain 双模式 + 断点续跑 + 自测闭环
 python tests/edge_test.py    # 边界: 非法LLM输出/缺产物/覆盖保护/报告刷新/并发竞态/故障注入
 python tests/brief_test.py   # 单文件: brief建项目/改文件清缓存/续跑零成本
+python tests/upscale_test.py # 成本: 生成/输出分辨率分离计费 + 超分钩子 + 失败处理
 ```
 
 ## ⚠️ 已知限制

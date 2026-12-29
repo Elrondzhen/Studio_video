@@ -1,4 +1,4 @@
-# ai-horror-studio 架构与输入输出详解
+# ai-studio 架构与输入输出详解
 
 > 批量 AI 视频生成工作流。**Qwen 负责全部 LLM 任务，Seedance 只负责视频生成。**
 > 本文档说明每个模块的用途、全部输入/输出路径、文件格式与数据流。
@@ -49,6 +49,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `tests/smoke_test.py` | 离线冒烟测试: parallel/chain 双模式全流程、断点续跑零成本、关键帧 QC、一致性重生成闭环 |
 | `tests/edge_test.py` | 边界/破坏性测试: 缺上游产物、非法 LLM 输出防御、init 覆盖保护、报告刷新、并发写竞态、故障注入+预占释放 |
 | `tests/brief_test.py` | 单文件测试: brief 自动建项目、项目级覆盖生效、改文件清缓存、未改续跑零成本 |
+| `tests/upscale_test.py` | 成本测试: 生成/输出分辨率分离与计费、外部超分钩子逐镜头调用、超分失败处理 |
 
 ### 2.2 `config/` — 配置层（全部 YAML，改配置不改代码）
 
@@ -88,7 +89,7 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `workflow.py` | **核心编排器** `Workflow`: 12 个阶段按序执行；镜头级线程池并发(parallel)或尾帧串行(chain)；三道自测闭环与定向重生成；LLM 输出规范化防御；**项目级配置覆盖**(video/subtitle/audio/runtime 原地合并)；**配置变更检测**(project.yaml 哈希变化→清空缓存重新生成)；`write_report` 报告生成 |
 | `task_manager.py` | `TaskManager`(SQLite): 任务唯一键 `项目:阶段:集:镜`，状态机 pending/running/done/failed/skipped；**断点续跑**(done 复用结果)；`reopen` 定向重开任务；`delete_project` 配置变更清缓存；`update_payload` 记录 Seedance task_id 防重复计费；usage 用量流水表 |
 | `asset_manager.py` | `AssetManager`: 项目目录脚手架(10 个子目录)、project.yaml 读写、参考图解析(通配符)、输入拷贝、产物路径约定、manifest 成片清单 |
-| `video_editor.py` | `VideoEditor`(ffmpeg): `normalize` 统一规格(缩放+黑边/帧率/补静音轨)→`concat` 拼接→`burn_subtitles` 字幕烧录→`mix_bgm` BGM 混音；Windows 路径转义规避(相对路径+cwd)；瞬时失败重试 |
+| `video_editor.py` | `VideoEditor`(ffmpeg): 可选外部 AI 超分钩子(命令模板逐镜头)→`normalize` 统一规格(**lanczos** 缩放+黑边/帧率/补静音轨)→`concat` 拼接→`burn_subtitles` 字幕烧录→`mix_bgm` BGM 混音；Windows 路径转义规避；瞬时失败重试 |
 | `cost_tracker.py` | `CostTracker`: 文本(¥/千token)、图片(¥/张)、视频(token=w×h×fps×时长/1024，2.6 美元价×汇率)计价；**预算熔断** `acquire/release` 原子"检查+预占"(并发安全)；成本报告。持有 settings 引用，项目级预算覆盖即时生效 |
 
 ### 2.6 `media/` — 媒体处理
@@ -142,7 +143,9 @@ report ──> outputs/report.md + report.json (成本/任务/自测汇总)
 | `language` | str | 源语言(默认 zh) |
 | `platforms` | list | 营销物料目标平台: douyin/bilibili/youtube |
 | `video.ratio` | str | 画幅: 16:9 / 9:16 / 1:1 / 3:4 / 4:3 / 21:9 |
-| `video.resolution` | str | 480p / 720p / 1080p / 2k / 4k |
+| `video.gen_resolution` | str | **Seedance 生成分辨率(计费依据)**: 480p/720p/1080p/2k/4k；省略则用 resolution |
+| `video.resolution` | str | **成片输出分辨率**: 生成后 lanczos 放大/缩小到该规格 |
+| `video.upscale` | dict | 可选外部 AI 超分: `{method: ffmpeg/command, command: "模板 {input} {output}"}`，逐镜头处理 |
 | `video.shot_duration` | int | 单镜头默认时长: 5 或 10 秒 |
 | `video.continuity_mode` | str | `parallel`(独立关键帧+并发，快) / `chain`(上一镜尾帧接下一镜首帧，串行，衔接最强) |
 | `subtitle.*` | dict | **可选覆盖**全局字幕设置: languages/burn_in/font_size |

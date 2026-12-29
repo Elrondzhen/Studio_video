@@ -243,7 +243,7 @@ class Workflow:
             prompts = self.agents["prompt"].build(
                 board, bible,
                 {"ratio": vcfg.get("ratio", "16:9"),
-                 "resolution": vcfg.get("resolution", "1080p")},
+                 "resolution": vcfg.get("gen_resolution") or vcfg.get("resolution", "1080p")},
                 pcfg.get("language", "zh"))
             # 时长以规范化后的分镜为准(保证视频/字幕时间轴一致，防御模型非法值)
             shot_dur = {sh["shot_id"]: sh.get("duration", 5)
@@ -325,7 +325,8 @@ class Workflow:
             except (TypeError, ValueError):
                 d = 5
             params["duration"] = 5 if d <= 7 else 10
-            params.setdefault("resolution", vcfg.get("resolution", "1080p"))
+            params.setdefault("resolution",
+                              vcfg.get("gen_resolution") or vcfg.get("resolution", "1080p"))
             params.setdefault("ratio", vcfg.get("ratio", "16:9"))
             params["watermark"] = vcfg.get("watermark", False)
             # 可选: 镜头级输入视频(参考视频/视频编辑)，走更低计费档
@@ -581,7 +582,8 @@ class Workflow:
                 ratio=vcfg.get("ratio", "16:9"), fps=int(vcfg.get("fps", 24)),
                 srt_path=srt, bgm=Path(bgm) if bgm else None,
                 bgm_volume=float(self.settings.get("audio", {}).get("bgm_volume", 0.25)),
-                font_size=int(self.settings.get("subtitle", {}).get("font_size", 22)))
+                font_size=int(self.settings.get("subtitle", {}).get("font_size", 22)),
+                upscale=vcfg.get("upscale"))
             duration = probe_duration(out, self.settings)
             assets.add_output({"episode": idx, "final": str(out),
                                "duration": round(duration, 2),

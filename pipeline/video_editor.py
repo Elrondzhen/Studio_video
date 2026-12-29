@@ -44,8 +44,8 @@ class VideoEditor:
         return bool(json.loads(proc.stdout).get("streams"))
 
     def normalize(self, src: Path, dst: Path, w: int, h: int, fps: int) -> Path:
-        """统一分辨率(缩放+黑边)/帧率/像素格式/音频(aac 44.1k 立体声，无声则补静音)"""
-        vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        """统一分辨率(lanczos缩放+黑边)/帧率/像素格式/音频(aac 44.1k 立体声，无声则补静音)"""
+        vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p")
         ensure_dir(dst.parent)
         if self._has_audio(src):
@@ -98,17 +98,37 @@ class VideoEditor:
                     "-shortest", str(out_path)], self.settings, retries=2)
         return out_path
 
+    def _apply_upscale(self, clip: Path, out: Path, upscale: dict) -> Path:
+        """外部 AI 超分钩子: 命令模板 {input}/{output} 占位，逐镜头处理。
+        可接 Real-ESRGAN 包装脚本 / Topaz CLI 等任意工具。"""
+        cmd = upscale["command"].format(input=str(clip), output=str(out))
+        log.info("外部超分: %s", cmd)
+        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"超分命令失败(rc={proc.returncode}): {cmd}\n{proc.stderr[-800:]}")
+        if not out.exists():
+            raise RuntimeError(f"超分命令未产出文件: {out}")
+        return out
+
     def assemble(self, clip_paths: list[Path], out_path: Path, *,
                  resolution: str = "1080p", ratio: str = "16:9", fps: int = 24,
                  srt_path: Path | None = None, bgm: Path | None = None,
-                 bgm_volume: float = 0.25, font_size: int = 22) -> Path:
-        """完整成片流水线: normalize -> concat -> 字幕 -> BGM"""
+                 bgm_volume: float = 0.25, font_size: int = 22,
+                 upscale: dict | None = None) -> Path:
+        """完整成片流水线: (可选外部超分) -> normalize -> concat -> 字幕 -> BGM
+        resolution 为输出规格; 生成分辨率由 video.gen_resolution 决定，低于输出时 lanczos 放大。"""
         if not clip_paths:
             raise ValueError("没有可拼接的片段")
         w, h = target_dims(resolution, ratio)
         tmp = ensure_dir(out_path.parent / f"_tmp_{out_path.stem}")
+        use_sr = bool(upscale and upscale.get("method") == "command"
+                      and upscale.get("command"))
+        src = [self._apply_upscale(c, tmp / f"sr{i:03d}.mp4", upscale) if use_sr else c
+               for i, c in enumerate(clip_paths)]
         norm = [self.normalize(c, tmp / f"norm{i:03d}.mp4", w, h, fps)
-                for i, c in enumerate(clip_paths)]
+                for i, c in enumerate(src)]
         current = self.concat(norm, tmp / "joined.mp4")
         if srt_path and srt_path.exists():
             current = self.burn_subtitles(current, srt_path, tmp / "subbed.mp4", font_size)
