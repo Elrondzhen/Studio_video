@@ -44,7 +44,7 @@
 ## 🚀 安装
 
 ```bash
-git clone <你的仓库地址>
+git clone https://github.com/Elrondzhen/Studio_video.git
 cd studio
 pip install -r requirements.txt
 ffmpeg -version   # 验证 ffmpeg 可用
@@ -52,7 +52,7 @@ ffmpeg -version   # 验证 ffmpeg 可用
 
 ## ⚙️ 配置
 
-### API Key（只放环境变量，不要写进任何文件）
+### API Key
 
 ```powershell
 # Windows PowerShell
