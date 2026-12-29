@@ -6,6 +6,8 @@
 提示词工程 → 关键帧文生图 → Seedance 视频生成 → 视觉 QC（不通过自动修订重生成）→
 多语言字幕 → ffmpeg 剪辑成片 → 各平台营销物料 → 成本报告。
 
+📖 **详细的模块用途、全部输入/输出路径与格式说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。**
+
 ## 架构
 
 ```
@@ -34,7 +36,7 @@
 | `media/` | `image_generator.py`(关键帧) `video_analyzer.py`(抽帧) `subtitle_processor.py`(SRT) |
 | `projects/` | 每个项目一个目录，含 `project.yaml` 与全部产物 |
 | `database/tasks.db` | 任务状态 + API 用量流水 |
-| `tests/smoke_test.py` | 离线冒烟测试（mock 双模式 + 续跑零成本断言） |
+| `tests/` | 离线测试: smoke_test(双模式+续跑) / edge_test(边界与故障注入) |
 
 ## 快速开始
 
@@ -61,12 +63,29 @@ $env:ARK_API_KEY       = "..."      # 火山方舟:   https://console.volcengine
 ```bash
 python main.py run the_last_signal --mock   # 示例项目完整流水线
 python tests/smoke_test.py                  # 冒烟测试: parallel/chain 双模式 + 断点续跑断言
+python tests/edge_test.py                   # 边界测试: 非法LLM输出/缺产物/覆盖保护/报告刷新/并发竞态/故障注入
+python tests/brief_test.py                  # 单文件测试: brief建项目/改文件清缓存/续跑零成本
 ```
 
 Mock 模式用 canned JSON + ffmpeg 占位视频走完整条流水线，产物在
 `projects/the_last_signal/outputs/`。
 
-### 4. 真实生成
+### 4. 单文件复用（推荐）
+
+**做新视频只需改一个文件**：复制 `templates/project.yaml` 改名（如 `my_story.yaml`），
+故事脚本（内联）、参考图路径、集数、画幅、字幕、BGM、预算全在这一个文件里：
+
+```bash
+python main.py run my_story.yaml --mock   # 离线联调
+python main.py run my_story.yaml          # 真实生成(自动建项目)
+```
+
+- 相对路径（脚本/参考图/BGM）基于该文件所在目录解析，文件放哪都行
+- **修改该文件后重跑 = 自动清空旧缓存全部重新生成**；未修改重跑 = 断点续跑
+- `subtitle` / `audio` / `runtime` / `video` 组可省略，省略则用全局 `config/settings.yaml`
+- 只建项目不运行: `python main.py init --brief my_story.yaml`
+
+### 5. 真实生成（传统方式）
 
 ```bash
 # 创建项目: 参考图 + 故事脚本, 批量 3 集
@@ -83,7 +102,7 @@ python main.py batch proj_a proj_b --workers 4
 python main.py batch --all
 ```
 
-### 5. 常用命令
+### 6. 常用命令
 
 ```bash
 python main.py status my_story          # 任务状态 + 失败原因 + 累计成本
@@ -147,4 +166,5 @@ projects/<name>/
 - Seedance 1.0 系列无声（成片补静音轨，可配 `audio.bgm_file` 混入背景音乐）；
   2.6 等支持音频的模型版本会保留原声并参与混音。
 - 字幕烧录依赖 ffmpeg 的 libass（常见发行版均自带）。
-- `--only` 跳过的上游阶段需已有产物文件，否则报错提示先跑上游。
+- `--only` 跳过的上游阶段需已有产物文件，否则报错提示先跑上游。#   S t u d i o _ v i d e o  
+ 
